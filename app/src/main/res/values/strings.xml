@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">DepthClock</string>
+    <string name="wallpaper_description">3D parallax live wallpaper with depth-layered customizable clocks and atmospheric shaders.</string>
+</resources>

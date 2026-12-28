@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle parallax depth halo -->
+    <path
+        android:fillColor="#3360A5FA"
+        android:pathData="M54,26a28,28 0 1,0 0,56a28,28 0 1,0 0,-56z" />
+    <!-- Clock ring -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,31a23,23 0 1,0 0,46a23,23 0 1,0 0,-46z"
+        android:strokeWidth="3.5"
+        android:strokeColor="#E2E8F0" />
+    <!-- Clock hands -->
+    <path
+        android:pathData="M54,54 L54,39"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,54 L66,58"
+        android:strokeWidth="2.8"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round" />
+    <!-- Foreground mountain silhouette overlapping bottom of clock -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M24,78 L46,56 L60,68 L72,58 L84,78 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,51.5a2.5,2.5 0 1,0 0,5a2.5,2.5 0 1,0 0,-5z" />
+</vector>
