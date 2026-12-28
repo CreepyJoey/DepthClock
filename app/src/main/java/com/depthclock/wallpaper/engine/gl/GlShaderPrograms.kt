@@ -72,43 +72,85 @@ object GlShaderPrograms {
             return v;
         }
 
-        float ridgeHeight(float x, float seed, float freq, float amp, float base) {
-            float h = 0.0;
-            h += sin(x * freq + seed) * 0.45;
-            h += sin(x * freq * 2.13 + seed * 1.7) * 0.28;
-            h += (noise(vec2(x * freq * 1.4 + seed, seed)) - 0.5) * 0.65;
-            return base + h * amp;
+        // Sharp multi-octave ridged noise for realistic craggy mountain silhouettes
+        float ridgedFbm(float x, float seed) {
+            float sum = 0.0;
+            float amp = 0.52;
+            float freq = 1.0;
+            for (int i = 0; i < 5; i++) {
+                float n = noise(vec2(x * freq + seed, seed * 0.73 + float(i) * 3.1));
+                float ridge = 1.0 - abs(n * 2.0 - 1.0);
+                ridge = ridge * ridge;
+                sum += ridge * amp;
+                freq *= 2.08;
+                amp *= 0.48;
+            }
+            return sum;
+        }
+
+        float mountainRidge(float x, float seed, float scale, float amp, float base) {
+            float macro = sin(x * 3.2 + seed) * 0.32 + sin(x * 6.7 + seed * 1.9) * 0.18;
+            float detail = (ridgedFbm(x * scale, seed) - 0.55) * 0.95;
+            return base + (macro * 0.45 + detail) * amp;
         }
 
         vec4 renderAurora(vec2 uv, float aspect) {
             if (uPass == 0) {
-                vec2 p = uv + uParallax * 0.04;
-                vec3 sky = mix(uPrimaryColor * 0.6, uSecondaryColor * 0.45, smoothstep(0.15, 0.95, p.y));
-                // Aurora curtains
-                float wave1 = sin(p.x * 4.2 + uTime * 0.55 + fbm(vec2(p.x * 2.5, uTime * 0.2)) * 2.8);
-                float curtain1 = exp(-abs(p.y - 0.64 - wave1 * 0.11) * (7.5 - uBlur * 3.0));
-                float wave2 = cos(p.x * 3.1 - uTime * 0.38 + fbm(vec2(p.x * 3.0 + 5.0, uTime * 0.15)) * 2.2);
-                float curtain2 = exp(-abs(p.y - 0.54 - wave2 * 0.13) * (6.0 - uBlur * 2.5));
-                float shimmer = 0.65 + 0.35 * noise(vec2(p.x * 16.0, uTime * 0.9));
+                vec2 p = uv + uParallax * 0.035;
+                // Deep polar night sky gradient
+                vec3 sky = mix(uPrimaryColor * 0.85, mix(uPrimaryColor, uSecondaryColor, 0.42), smoothstep(0.10, 0.95, p.y));
+
+                // Subtle twinkling arctic stars in upper sky
+                vec2 sp = (uv - 0.5) * vec2(aspect, 1.0) * 26.0 + uParallax * 0.6;
+                vec2 sid = floor(sp);
+                vec2 sgv = fract(sp) - 0.5;
+                float srnd = hash21(sid + 11.7);
+                if (srnd > 0.90) {
+                    vec2 soff = vec2(fract(srnd * 41.3) - 0.5, fract(srnd * 73.1) - 0.5) * 0.55;
+                    float sd = length(sgv - soff);
+                    float stw = 0.55 + 0.45 * sin(uTime * 2.2 + srnd * 19.0);
+                    sky += vec3(0.85, 0.97, 1.0) * smoothstep(0.09, 0.01, sd) * stw * smoothstep(0.35, 0.85, uv.y) * 0.65;
+                }
+
+                // Smooth 2D domain-warped aurora curtains (no 1D vertical stripe banding, mobile-safe squaring)
+                vec2 ap = vec2(p.x * aspect, p.y);
+                float warp1 = fbm(vec2(ap.x * 2.2 + uTime * 0.08, ap.y * 1.4 - uTime * 0.05));
+                float d1 = (p.y - 0.66 - (warp1 - 0.5) * 0.24) * (5.8 - uBlur * 2.2);
+                float ribbon1 = exp(-(d1 * d1));
+                float glow1 = smoothstep(0.45, 0.88, p.y + (warp1 - 0.5) * 0.2) * ribbon1;
+
+                float warp2 = fbm(vec2(ap.x * 2.9 - uTime * 0.06 + 4.3, ap.y * 1.8 + uTime * 0.04));
+                float d2 = (p.y - 0.55 - (warp2 - 0.5) * 0.26) * (4.8 - uBlur * 1.8);
+                float ribbon2 = exp(-(d2 * d2));
+
+                float softFlow = 0.72 + 0.28 * fbm(vec2(ap.x * 4.5 + warp1 * 1.6, ap.y * 2.0 - uTime * 0.18));
                 vec3 col = sky;
-                col += uAccentColor * curtain1 * shimmer * 0.85;
-                col += mix(uSecondaryColor, uAccentColor, 0.5) * curtain2 * 0.65;
-                // Distant snowy ridge
-                float farRidge = ridgeHeight(p.x + uParallax.x * 0.08, 1.3, 3.8, 0.13, 0.42);
-                float farMask = smoothstep(farRidge + 0.008, farRidge - 0.004, p.y);
-                col = mix(col, mix(uPrimaryColor, uSecondaryColor, 0.35), farMask * 0.82);
+                col += uAccentColor * (ribbon1 * 0.68 + glow1 * 0.35) * softFlow;
+                col += mix(uSecondaryColor, uAccentColor, 0.55) * ribbon2 * softFlow * 0.62;
+
+                // Distant misty mountain range in lower third
+                float farRidge = mountainRidge(p.x + uParallax.x * 0.05, 1.7, 3.6, 0.14, 0.31);
+                float farMask = smoothstep(farRidge + 0.005, farRidge - 0.003, p.y);
+                vec3 farCol = mix(uPrimaryColor * 0.95, mix(uSecondaryColor, uAccentColor, 0.25) * 0.55, smoothstep(0.08, farRidge, p.y));
+                col = mix(col, farCol, farMask * 0.85);
                 return vec4(col, 1.0);
             } else {
-                vec2 fg = uv + uSubjectParallax * 0.095;
-                float peak = ridgeHeight(fg.x, 4.7, 4.4, 0.19, 0.36);
-                // Prominent central peak that rises cleanly over lower part of clock
-                peak += exp(-pow((fg.x - 0.52) * 3.6, 2.0)) * 0.19;
-                float mask = smoothstep(peak + 0.006, peak - 0.004, fg.y);
+                // Crisp jagged foreground alpine silhouette framing lower ~22-34% of screen
+                vec2 fg = uv + uSubjectParallax * 0.055;
+                float peak = mountainRidge(fg.x, 5.4, 4.8, 0.16, 0.24);
+                // Natural twin alpine peaks on left & right-center, leaving center complications clear
+                peak += max(0.0, 0.11 - abs(fg.x - 0.22) * 0.42);
+                peak += max(0.0, 0.10 - abs(fg.x - 0.76) * 0.38);
+                float mask = smoothstep(peak + 0.003, peak - 0.002, fg.y);
                 if (mask < 0.005) discard;
-                float rim = smoothstep(0.032, 0.0, abs(fg.y - peak));
-                vec3 rock = mix(uPrimaryColor * 0.42, uPrimaryColor * 0.85, smoothstep(0.0, peak, fg.y));
-                rock += uAccentColor * rim * 0.45;
-                return vec4(rock, mask);
+
+                // Subtle alpine ridge facet lighting + aurora rim light (not flat black)
+                float slope = ridgedFbm(fg.x * 9.5 + fg.y * 2.0, 8.2);
+                float rim = smoothstep(0.018, 0.0, abs(fg.y - peak));
+                vec3 darkRock = mix(uPrimaryColor * 0.65, uSecondaryColor * 0.48, smoothstep(0.0, peak, fg.y));
+                darkRock += mix(uSecondaryColor, uAccentColor, 0.45) * slope * 0.18 * smoothstep(0.05, peak, fg.y);
+                darkRock += uAccentColor * rim * 0.55;
+                return vec4(darkRock, mask);
             }
         }
 
@@ -155,101 +197,110 @@ object GlShaderPrograms {
         }
 
         vec4 renderNeonRings(vec2 uv, float aspect) {
-            vec2 centered = (uv - vec2(0.5, 0.54)) * vec2(aspect, 1.0);
+            vec2 centered = (uv - vec2(0.5, 0.58)) * vec2(aspect, 1.0);
             if (uPass == 0) {
-                vec2 p = centered + uParallax * 0.06;
-                vec3 bg = mix(uPrimaryColor, uSecondaryColor * 0.65, smoothstep(0.0, 1.0, uv.y));
+                vec2 p = centered + uParallax * 0.045;
+                vec3 bg = mix(uPrimaryColor, uSecondaryColor * 0.7, smoothstep(0.0, 1.0, uv.y));
                 float r = length(p);
                 // Concentric glowing rings in background
-                float ring1 = exp(-abs(r - 0.44 - sin(uTime * 0.7) * 0.015) * (24.0 - uBlur * 10.0));
-                float ring2 = exp(-abs(r - 0.31 + cos(uTime * 0.9) * 0.012) * (26.0 - uBlur * 10.0));
-                bg += uAccentColor * ring1 * 0.85;
-                bg += mix(uSecondaryColor, vec3(0.3, 0.85, 1.0), 0.65) * ring2 * 0.7;
+                float ring1 = exp(-abs(r - 0.40 - sin(uTime * 0.7) * 0.012) * (24.0 - uBlur * 10.0));
+                float ring2 = exp(-abs(r - 0.27 + cos(uTime * 0.9) * 0.010) * (26.0 - uBlur * 10.0));
+                bg += uAccentColor * ring1 * 0.82;
+                bg += mix(uSecondaryColor, vec3(0.3, 0.85, 1.0), 0.65) * ring2 * 0.68;
                 // Subtle horizon glow
-                float horizon = exp(-abs(uv.y - 0.28) * 9.0);
-                bg += uAccentColor * horizon * 0.35;
+                float horizon = exp(-abs(uv.y - 0.24) * 9.5);
+                bg += uAccentColor * horizon * 0.38;
                 return vec4(bg, 1.0);
             } else {
-                // Lower foreground dark obsidian arch + neon rim overlapping bottom of clock
-                vec2 fg = (uv - vec2(0.5, 0.46)) * vec2(aspect, 1.0) + uSubjectParallax * 0.10;
-                float r = length(fg * vec2(1.05, 1.25));
-                float archEdge = 0.37;
-                float mask = smoothstep(archEdge + 0.01, archEdge - 0.008, r) * smoothstep(0.47, 0.43, uv.y + uSubjectParallax.y * 0.08);
-                if (mask < 0.005) discard;
-                float rim = exp(-abs(r - archEdge) * 32.0);
-                vec3 darkSphere = mix(uPrimaryColor * 0.35, uSecondaryColor * 0.35, smoothstep(0.37, 0.0, r));
-                darkSphere += uAccentColor * rim * 1.1;
-                return vec4(darkSphere, mask * 0.96);
+                // Sleek translucent glowing 3D orbital ring arc crossing in front of clock (no black blob)
+                vec2 fg = (uv - vec2(0.5, 0.56)) * vec2(aspect, 1.0) + uSubjectParallax * 0.065;
+                // Tilted ellipse orbital ring
+                float angle = -0.34;
+                vec2 rot = mat2(cos(angle), -sin(angle), sin(angle), cos(angle)) * fg;
+                float ringDist = abs(length(rot * vec2(1.0, 2.7)) - 0.38);
+                // Only render the front (lower) half of the orbital ring so it wraps AROUND the clock in 3D
+                float frontHalf = smoothstep(0.03, -0.05, rot.y);
+                float core = exp(-ringDist * 75.0) * frontHalf;
+                float halo = exp(-ringDist * 18.0) * frontHalf;
+                float alpha = clamp(core * 0.95 + halo * 0.45, 0.0, 0.95);
+                if (alpha < 0.01) discard;
+                vec3 col = mix(uAccentColor, vec3(1.0, 0.92, 0.98), core * 0.75);
+                return vec4(col, alpha);
             }
         }
 
         vec4 renderMountainDusk(vec2 uv, float aspect) {
             if (uPass == 0) {
-                vec2 p = uv + uParallax * 0.035;
+                vec2 p = uv + uParallax * 0.03;
                 // Twilight sky gradient
-                vec3 sky = mix(uAccentColor * 0.78, uSecondaryColor, smoothstep(0.24, 0.62, p.y));
-                sky = mix(sky, uPrimaryColor, smoothstep(0.52, 0.98, p.y));
-                // Warm glowing sun/moon disc behind peaks
-                vec2 sunPos = vec2(0.5, 0.56) + uParallax * 0.025;
+                vec3 sky = mix(uAccentColor * 0.78, uSecondaryColor, smoothstep(0.22, 0.60, p.y));
+                sky = mix(sky, uPrimaryColor, smoothstep(0.50, 0.98, p.y));
+                // Warm glowing sun disc
+                vec2 sunPos = vec2(0.5, 0.50) + uParallax * 0.022;
                 float sunDist = length((uv - sunPos) * vec2(aspect, 1.0));
-                sky += mix(uAccentColor, vec3(1.0, 0.94, 0.82), 0.6) * exp(-sunDist * 6.5) * 0.72;
-                // Midground misty mountain range
-                float midPeak = ridgeHeight(p.x + uParallax.x * 0.055, 2.2, 4.2, 0.14, 0.44);
-                float midMask = smoothstep(midPeak + 0.007, midPeak - 0.004, p.y);
-                vec3 midColor = mix(uSecondaryColor * 0.55, uPrimaryColor * 0.8, smoothstep(0.18, midPeak, p.y));
+                sky += mix(uAccentColor, vec3(1.0, 0.94, 0.82), 0.65) * exp(-sunDist * 6.0) * 0.78;
+                // Distant misty mountain range
+                float midPeak = mountainRidge(p.x + uParallax.x * 0.045, 2.3, 3.8, 0.14, 0.33);
+                float midMask = smoothstep(midPeak + 0.005, midPeak - 0.003, p.y);
+                vec3 midColor = mix(uSecondaryColor * 0.68, mix(uPrimaryColor, uAccentColor, 0.18), smoothstep(0.14, midPeak, p.y));
                 sky = mix(sky, midColor, midMask);
                 return vec4(sky, 1.0);
             } else {
-                // Sharp foreground mountain silhouette overlapping lower portion of giant clock
-                vec2 fg = uv + uSubjectParallax * 0.10;
-                float ridge = ridgeHeight(fg.x, 7.1, 3.9, 0.16, 0.35);
-                // Dramatic foreground summit right below clock center
-                ridge += exp(-pow((fg.x - 0.48) * 3.4, 2.0)) * 0.21;
-                ridge += exp(-pow((fg.x - 0.84) * 4.5, 2.0)) * 0.14;
-                float mask = smoothstep(ridge + 0.005, ridge - 0.004, fg.y);
+                // Craggy foreground dusk alpine peaks framing lower ~22-35% of screen
+                vec2 fg = uv + uSubjectParallax * 0.058;
+                float ridge = mountainRidge(fg.x, 7.6, 5.0, 0.17, 0.25);
+                ridge += max(0.0, 0.11 - abs(fg.x - 0.28) * 0.44);
+                ridge += max(0.0, 0.12 - abs(fg.x - 0.78) * 0.40);
+                float mask = smoothstep(ridge + 0.003, ridge - 0.002, fg.y);
                 if (mask < 0.005) discard;
-                float rim = smoothstep(0.024, 0.0, abs(fg.y - ridge));
-                vec3 silhouette = mix(uPrimaryColor * 0.28, uPrimaryColor * 0.62, smoothstep(0.0, ridge, fg.y));
-                silhouette += uAccentColor * rim * 0.55;
+
+                float facet = ridgedFbm(fg.x * 10.0 + fg.y * 2.5, 3.9);
+                float rim = smoothstep(0.016, 0.0, abs(fg.y - ridge));
+                vec3 silhouette = mix(uPrimaryColor * 0.55, uSecondaryColor * 0.52, smoothstep(0.0, ridge, fg.y));
+                silhouette += mix(uSecondaryColor, uAccentColor, 0.35) * facet * 0.16 * smoothstep(0.06, ridge, fg.y);
+                silhouette += uAccentColor * rim * 0.75;
                 return vec4(silhouette, mask);
             }
         }
 
         vec4 renderBotanicalGlass(vec2 uv, float aspect) {
             if (uPass == 0) {
-                vec2 p = uv + uParallax * 0.05;
+                vec2 p = uv + uParallax * 0.045;
                 float n = fbm(p * 3.0 + vec2(uTime * 0.12, -uTime * 0.08));
-                vec3 bg = mix(uPrimaryColor, uSecondaryColor, smoothstep(0.1, 0.9, p.y + n * 0.25));
+                vec3 bg = mix(uPrimaryColor, uSecondaryColor, smoothstep(0.08, 0.92, p.y + n * 0.25));
                 // Frosted glass prism light bands
                 float band = sin((p.x * 2.8 + p.y * 1.4) * 3.14 + uTime * 0.35) * 0.5 + 0.5;
-                bg += uAccentColor * pow(band, 3.0) * 0.26;
+                bg += uAccentColor * pow(band, 3.0) * 0.28;
                 return vec4(bg, 1.0);
             } else {
-                // Stylized foreground botanical leaves emerging from bottom corners & center-bottom
-                vec2 fg = (uv + uSubjectParallax * 0.095);
+                // Delicate translucent frosted-glass botanical leaves framing bottom-left & bottom-right corners
+                vec2 fg = uv + uSubjectParallax * 0.06;
                 float leafMask = 0.0;
-                // Leaf 1 (center-left rising up)
-                vec2 l1 = (fg - vec2(0.32, 0.26)) * vec2(aspect, 1.0);
-                float a1 = 0.35;
+                float veinGlow = 0.0;
+
+                // Left corner leaf sweeping diagonally
+                vec2 l1 = (fg - vec2(0.08, 0.18)) * vec2(aspect, 1.0);
+                float a1 = -0.55;
                 vec2 r1 = mat2(cos(a1), -sin(a1), sin(a1), cos(a1)) * l1;
-                float d1 = length(r1 * vec2(2.6, 1.05));
-                leafMask = max(leafMask, smoothstep(0.36, 0.34, d1));
-                // Leaf 2 (center-right rising up behind/over clock bottom)
-                vec2 l2 = (fg - vec2(0.68, 0.28)) * vec2(aspect, 1.0);
-                float a2 = -0.42;
+                float d1 = length(vec2(r1.x * 2.9, r1.y * 0.95));
+                float m1 = smoothstep(0.32, 0.295, d1);
+                leafMask = max(leafMask, m1);
+                veinGlow = max(veinGlow, exp(-abs(r1.x) * 65.0) * m1);
+
+                // Right corner leaf sweeping diagonally
+                vec2 l2 = (fg - vec2(0.92, 0.20)) * vec2(aspect, 1.0);
+                float a2 = 0.52;
                 vec2 r2 = mat2(cos(a2), -sin(a2), sin(a2), cos(a2)) * l2;
-                float d2 = length(r2 * vec2(2.4, 1.0));
-                leafMask = max(leafMask, smoothstep(0.38, 0.36, d2));
-                // Leaf 3 (center base)
-                vec2 l3 = (fg - vec2(0.50, 0.16)) * vec2(aspect, 1.0);
-                float d3 = length(l3 * vec2(1.9, 1.1));
-                leafMask = max(leafMask, smoothstep(0.34, 0.32, d3));
+                float d2 = length(vec2(r2.x * 2.8, r2.y * 0.95));
+                float m2 = smoothstep(0.33, 0.305, d2);
+                leafMask = max(leafMask, m2);
+                veinGlow = max(veinGlow, exp(-abs(r2.x) * 65.0) * m2);
 
                 if (leafMask < 0.01) discard;
-                float glassEdge = smoothstep(0.39, 0.32, min(d1, min(d2, d3)));
-                vec3 leafCol = mix(uPrimaryColor * 0.5, uSecondaryColor * 0.85, fg.y * 1.4);
-                leafCol += uAccentColor * (1.0 - glassEdge) * 0.35;
-                return vec4(leafCol, leafMask * 0.94);
+                float rim = smoothstep(0.33, 0.27, min(d1, d2));
+                vec3 leafCol = mix(uSecondaryColor * 0.95, uAccentColor * 0.65, fg.y * 1.6);
+                leafCol += uAccentColor * ((1.0 - rim) * 0.55 + veinGlow * 0.45);
+                return vec4(leafCol, leafMask * 0.72);
             }
         }
 
