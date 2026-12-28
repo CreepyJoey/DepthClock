@@ -28,6 +28,7 @@ class PresetBundleManager(
 
         val referencedAssets = listOfNotNull(
             config.scene.photoAssetName,
+            config.scene.backgroundAssetName,
             config.scene.maskAssetName,
             config.scene.depthMapAssetName,
             config.style.customFontAssetName

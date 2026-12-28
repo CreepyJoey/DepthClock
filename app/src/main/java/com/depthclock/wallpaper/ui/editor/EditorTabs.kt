@@ -91,13 +91,13 @@ fun SceneTabContent(
             ) {
                 Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Pick Photo & Segment", fontWeight = FontWeight.SemiBold)
+                Text("Pick Photo", fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
             if (config.scene.photoAssetName != null) {
                 OutlinedButton(onClick = onExtractPalette, shape = RoundedCornerShape(14.dp)) {
                     Icon(Icons.Rounded.ColorLens, contentDescription = null, tint = AccentCyan)
                     Spacer(Modifier.width(6.dp))
-                    Text("Match Palette", color = TextPrimary)
+                    Text("Match Palette", color = TextPrimary, maxLines = 1)
                 }
             }
         }

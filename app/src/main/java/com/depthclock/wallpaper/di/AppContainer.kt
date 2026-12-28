@@ -29,7 +29,7 @@ class AppContainer(context: Context) {
     }
 
     val openMeteoClient: OpenMeteoClient by lazy { OpenMeteoClient(settingsStore) }
-    val depthEstimator: DepthEstimator by lazy { HybridDepthEstimator() }
+    val depthEstimator: DepthEstimator by lazy { HybridDepthEstimator(appContext) }
     val complicationsProvider: DeviceComplicationsProvider by lazy {
         DeviceComplicationsProvider(appContext)
     }

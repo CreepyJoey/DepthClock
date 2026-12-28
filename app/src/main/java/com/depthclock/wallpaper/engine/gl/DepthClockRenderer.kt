@@ -62,11 +62,13 @@ class DepthClockRenderer(
 
     // Textures
     private var photoTexId = 0
+    private var bgTexId = 0
     private var maskTexId = 0
     private var depthTexId = 0
     private var clockTexId = 0
     private var photoAspect = 9f / 16f
     private var hasPhotoTex = false
+    private var hasBgTex = false
     private var hasMaskTex = false
     private var hasDepthTex = false
     private var loadedAssetKey = ""
@@ -96,7 +98,7 @@ class DepthClockRenderer(
     private val rgbGlow = FloatArray(3)
 
     fun updateConfig(newConfig: WallpaperConfig, forceAssetReload: Boolean = false) {
-        val assetKey = "${newConfig.id}:${newConfig.scene.sourceType}:${newConfig.scene.photoAssetName}:${newConfig.scene.maskAssetName}:${newConfig.scene.depthMapAssetName}"
+        val assetKey = "${newConfig.id}:${newConfig.scene.sourceType}:${newConfig.scene.photoAssetName}:${newConfig.scene.backgroundAssetName}:${newConfig.scene.maskAssetName}:${newConfig.scene.depthMapAssetName}"
         config = newConfig
         if (forceAssetReload || assetKey != loadedAssetKey) {
             assetsDirty = true
@@ -241,10 +243,12 @@ class DepthClockRenderer(
 
     fun release() {
         GlUtils.deleteTexture(photoTexId)
+        GlUtils.deleteTexture(bgTexId)
         GlUtils.deleteTexture(maskTexId)
         GlUtils.deleteTexture(depthTexId)
         GlUtils.deleteTexture(clockTexId)
         photoTexId = 0
+        bgTexId = 0
         maskTexId = 0
         depthTexId = 0
         clockTexId = 0
@@ -252,9 +256,10 @@ class DepthClockRenderer(
     }
 
     private fun reloadPhotoAssetsIfNeeded(cfg: WallpaperConfig) {
-        loadedAssetKey = "${cfg.id}:${cfg.scene.sourceType}:${cfg.scene.photoAssetName}:${cfg.scene.maskAssetName}:${cfg.scene.depthMapAssetName}"
+        loadedAssetKey = "${cfg.id}:${cfg.scene.sourceType}:${cfg.scene.photoAssetName}:${cfg.scene.backgroundAssetName}:${cfg.scene.maskAssetName}:${cfg.scene.depthMapAssetName}"
         if (cfg.scene.sourceType != SceneSourceType.USER_PHOTO) {
             hasPhotoTex = false
+            hasBgTex = false
             hasMaskTex = false
             hasDepthTex = false
             return
@@ -268,6 +273,15 @@ class DepthClockRenderer(
             hasPhotoTex = true
         } else {
             hasPhotoTex = false
+        }
+
+        val bgBmp = assetStorage.loadBitmap(cfg.id, cfg.scene.backgroundAssetName, maxDimension = 1024)
+        if (bgBmp != null) {
+            bgTexId = GlUtils.uploadTexture(bgBmp, bgTexId)
+            bgBmp.recycle()
+            hasBgTex = true
+        } else {
+            hasBgTex = false
         }
 
         val maskBmp = assetStorage.loadBitmap(cfg.id, cfg.scene.maskAssetName, maxDimension = 1024)
@@ -328,20 +342,28 @@ class DepthClockRenderer(
         subjectPy: Float,
         dayNight: Float
     ) {
+        val useCutout = cfg.depth.enableSubjectCutout && cfg.depth.clockZLayer != ClockZLayer.IN_FRONT && hasMaskTex
+        val useInpaintedBg = useCutout && hasBgTex
+
         GLES30.glUseProgram(photoProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, photoTexId)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uPhotoTex"), 0)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (hasDepthTex) depthTexId else photoTexId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uDepthTex"), 1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (hasBgTex) bgTexId else photoTexId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uBgTex"), 1)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (hasDepthTex) depthTexId else photoTexId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uDepthTex"), 2)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (hasMaskTex) maskTexId else photoTexId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uMaskTex"), 2)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uMaskTex"), 3)
 
         GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uPass"), pass)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uUseInpaintedBg"), if (useInpaintedBg) 1 else 0)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(photoProgram, "uPhotoAspect"), photoAspect)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(photoProgram, "uViewportAspect"), viewportWidth.toFloat() / viewportHeight.toFloat())
         GLES30.glUniform2f(GLES30.glGetUniformLocation(photoProgram, "uParallax"), px, py)

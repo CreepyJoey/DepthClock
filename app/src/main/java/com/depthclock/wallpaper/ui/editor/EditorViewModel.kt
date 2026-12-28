@@ -11,6 +11,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.depthclock.wallpaper.depth.BackgroundInpainter
 import com.depthclock.wallpaper.depth.DepthFieldSynthesizer
 import com.depthclock.wallpaper.depth.PaletteExtractor
 import com.depthclock.wallpaper.di.AppContainer
@@ -105,7 +106,7 @@ class EditorViewModel(
 
     fun importPhotoForCurrentPreset(context: Context, photoUri: Uri) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(busyMessage = "Segmenting subject & building depth map…")
+            _uiState.value = _uiState.value.copy(busyMessage = "Segmenting subject & building 3D depth layers…")
             val currentCfg = _uiState.value.config
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -117,46 +118,64 @@ class EditorViewModel(
                     val depth = container.depthEstimator.estimate(bitmap)
                     val maskName = container.assetStorage.saveBitmap(currentCfg.id, "mask.png", depth.foregroundMask)
                     val depthName = container.assetStorage.saveBitmap(currentCfg.id, "depth.png", depth.depthMap)
+                    val bgName = depth.inpaintedBackground?.let { bgBmp ->
+                        container.assetStorage.saveBitmap(currentCfg.id, "bg_inpainted.png", bgBmp).also {
+                            bgBmp.recycle()
+                        }
+                    }
                     val palette = PaletteExtractor.extract(bitmap)
 
                     depth.foregroundMask.recycle()
                     depth.depthMap.recycle()
                     bitmap.recycle()
 
-                    Triple(Triple(photoName, maskName, depthName), palette, depth.usedMlSegmentation)
+                    PhotoImportOutput(
+                        photoName = photoName,
+                        bgName = bgName,
+                        maskName = maskName,
+                        depthName = depthName,
+                        palette = palette,
+                        hasValidSubject = depth.hasValidSubject,
+                        usedMl = depth.usedMlSegmentation
+                    )
                 }
             }
 
-            result.onSuccess { (names, palette, usedMl) ->
-                val (photoName, maskName, depthName) = names
+            result.onSuccess { out ->
                 updateConfig(recordHistory = true) { cfg ->
                     cfg.copy(
                         scene = cfg.scene.copy(
                             sourceType = SceneSourceType.USER_PHOTO,
-                            photoAssetName = photoName,
-                            maskAssetName = maskName,
-                            depthMapAssetName = depthName,
-                            primaryColor = if (cfg.scene.useDynamicPalette) palette.primaryBackground else cfg.scene.primaryColor,
-                            secondaryColor = if (cfg.scene.useDynamicPalette) palette.secondaryBackground else cfg.scene.secondaryColor,
-                            accentColor = if (cfg.scene.useDynamicPalette) palette.accent else cfg.scene.accentColor
+                            photoAssetName = out.photoName,
+                            backgroundAssetName = out.bgName,
+                            maskAssetName = out.maskName,
+                            depthMapAssetName = out.depthName,
+                            primaryColor = if (cfg.scene.useDynamicPalette) out.palette.primaryBackground else cfg.scene.primaryColor,
+                            secondaryColor = if (cfg.scene.useDynamicPalette) out.palette.secondaryBackground else cfg.scene.secondaryColor,
+                            accentColor = if (cfg.scene.useDynamicPalette) out.palette.accent else cfg.scene.accentColor
                         ),
                         depth = cfg.depth.copy(
-                            clockZLayer = ClockZLayer.BEHIND_SUBJECT,
-                            enableSubjectCutout = true
+                            clockZLayer = if (out.hasValidSubject) ClockZLayer.BEHIND_SUBJECT else ClockZLayer.IN_FRONT,
+                            enableSubjectCutout = out.hasValidSubject
                         ),
                         style = if (cfg.scene.useDynamicPalette) {
                             cfg.style.copy(
-                                primaryColor = palette.clockPrimary,
-                                secondaryColor = palette.clockSecondary,
-                                glowColor = palette.accent
+                                primaryColor = out.palette.clockPrimary,
+                                secondaryColor = out.palette.clockSecondary,
+                                glowColor = out.palette.accent
                             )
                         } else cfg.style
                     )
                 }
+                val msg = when {
+                    out.hasValidSubject -> "Subject segmented & background cleanly separated"
+                    !out.usedMl -> "Segmentation module downloading — retry photo or paint with Brush"
+                    else -> "No distinct foreground subject found — use Depth > Brush to paint one"
+                }
                 _uiState.value = _uiState.value.copy(
                     busyMessage = null,
                     assetRevision = _uiState.value.assetRevision + 1,
-                    snackbarMessage = if (usedMl) "Subject segmented & depth map ready" else "Depth map synthesized (refine anytime with Brush)"
+                    snackbarMessage = msg
                 )
             }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(
@@ -166,6 +185,16 @@ class EditorViewModel(
             }
         }
     }
+
+    private data class PhotoImportOutput(
+        val photoName: String,
+        val bgName: String?,
+        val maskName: String,
+        val depthName: String,
+        val palette: com.depthclock.wallpaper.depth.ExtractedWallpaperPalette,
+        val hasValidSubject: Boolean,
+        val usedMl: Boolean
+    )
 
     fun extractDynamicPaletteFromPhoto() {
         viewModelScope.launch {
@@ -239,8 +268,9 @@ class EditorViewModel(
             return
         }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(busyMessage = "Updating cutout mask & 3D depth map…")
+            _uiState.value = _uiState.value.copy(busyMessage = "Updating cutout mask, background & 3D depth…")
             val cfg = _uiState.value.config
+            var updatedBgName: String? = cfg.scene.backgroundAssetName
             withContext(Dispatchers.IO) {
                 val loadedMask = container.assetStorage.loadBitmap(cfg.id, cfg.scene.maskAssetName, maxDimension = 640)
                 val mutableMask = if (loadedMask != null) {
@@ -276,7 +306,7 @@ class EditorViewModel(
                     }
                 }
 
-                // Re-synthesize smooth depth map from refined mask
+                // Re-synthesize smooth depth map & inpainted background from refined mask
                 val mw = mutableMask.width
                 val mh = mutableMask.height
                 val pixels = IntArray(mw * mh)
@@ -289,17 +319,37 @@ class EditorViewModel(
                 }
                 val depthBmp = Bitmap.createBitmap(depthPixels, mw, mh, Bitmap.Config.ARGB_8888)
 
+                val photoBmp = container.assetStorage.loadBitmap(cfg.id, cfg.scene.photoAssetName, maxDimension = maxOf(mw, mh))
+                if (photoBmp != null) {
+                    val scaledPhoto = if (photoBmp.width != mw || photoBmp.height != mh) {
+                        Bitmap.createScaledBitmap(photoBmp, mw, mh, true).also { photoBmp.recycle() }
+                    } else photoBmp
+                    val srcPixels = IntArray(mw * mh)
+                    scaledPhoto.getPixels(srcPixels, 0, mw, 0, 0, mw, mh)
+                    val filled = BackgroundInpainter.inpaint(srcPixels, maskConf, mw, mh, maskThreshold = 0.25f, dilateRadius = 5)
+                    val bgBmp = Bitmap.createBitmap(filled, mw, mh, Bitmap.Config.ARGB_8888)
+                    updatedBgName = container.assetStorage.saveBitmap(cfg.id, "bg_inpainted.png", bgBmp)
+                    scaledPhoto.recycle()
+                    bgBmp.recycle()
+                }
+
                 container.assetStorage.saveBitmap(cfg.id, cfg.scene.maskAssetName ?: "mask.png", mutableMask)
                 container.assetStorage.saveBitmap(cfg.id, cfg.scene.depthMapAssetName ?: "depth.png", depthBmp)
                 mutableMask.recycle()
                 depthBmp.recycle()
             }
 
+            updateConfig(recordHistory = false) { cur ->
+                cur.copy(
+                    scene = cur.scene.copy(backgroundAssetName = updatedBgName),
+                    depth = cur.depth.copy(enableSubjectCutout = true)
+                )
+            }
             _uiState.value = _uiState.value.copy(
                 busyMessage = null,
                 isMaskRefineMode = false,
                 assetRevision = _uiState.value.assetRevision + 1,
-                snackbarMessage = "Cutout mask & 3D depth refined"
+                snackbarMessage = "Cutout mask, background & 3D depth refined"
             )
         }
     }

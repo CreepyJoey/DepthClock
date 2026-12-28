@@ -293,10 +293,12 @@ object GlShaderPrograms {
         out vec4 fragColor;
 
         uniform sampler2D uPhotoTex;
+        uniform sampler2D uBgTex;
         uniform sampler2D uDepthTex;
         uniform sampler2D uMaskTex;
 
-        uniform int uPass; // 0 = background with depth displacement, 1 = foreground cutout
+        uniform int uPass; // 0 = background, 1 = foreground subject cutout
+        uniform int uUseInpaintedBg; // 1 = sample subject-removed uBgTex on Pass 0
         uniform float uPhotoAspect;
         uniform float uViewportAspect;
         uniform vec2 uParallax;
@@ -321,41 +323,60 @@ object GlShaderPrograms {
             return vec2(p.x + 0.5, 0.5 - p.y);
         }
 
-        vec3 sampleBlurredPhoto(vec2 uv, float blurRadius) {
-            if (blurRadius < 0.0008) {
-                return texture(uPhotoTex, uv).rgb;
+        vec3 sampleBlurredBg(vec2 uv, float blurRadius) {
+            if (uUseInpaintedBg == 1) {
+                if (blurRadius < 0.0008) return texture(uBgTex, uv).rgb;
+                vec3 acc = texture(uBgTex, uv).rgb * 0.24;
+                acc += texture(uBgTex, clamp(uv + vec2(blurRadius, 0.0), 0.002, 0.998)).rgb * 0.11;
+                acc += texture(uBgTex, clamp(uv - vec2(blurRadius, 0.0), 0.002, 0.998)).rgb * 0.11;
+                acc += texture(uBgTex, clamp(uv + vec2(0.0, blurRadius), 0.002, 0.998)).rgb * 0.11;
+                acc += texture(uBgTex, clamp(uv - vec2(0.0, blurRadius), 0.002, 0.998)).rgb * 0.11;
+                float d = blurRadius * 0.707;
+                acc += texture(uBgTex, clamp(uv + vec2(d, d), 0.002, 0.998)).rgb * 0.08;
+                acc += texture(uBgTex, clamp(uv + vec2(-d, d), 0.002, 0.998)).rgb * 0.08;
+                acc += texture(uBgTex, clamp(uv + vec2(d, -d), 0.002, 0.998)).rgb * 0.08;
+                acc += texture(uBgTex, clamp(uv + vec2(-d, -d), 0.002, 0.998)).rgb * 0.08;
+                return acc;
+            } else {
+                if (blurRadius < 0.0008) return texture(uPhotoTex, uv).rgb;
+                vec3 acc = texture(uPhotoTex, uv).rgb * 0.24;
+                acc += texture(uPhotoTex, clamp(uv + vec2(blurRadius, 0.0), 0.002, 0.998)).rgb * 0.11;
+                acc += texture(uPhotoTex, clamp(uv - vec2(blurRadius, 0.0), 0.002, 0.998)).rgb * 0.11;
+                acc += texture(uPhotoTex, clamp(uv + vec2(0.0, blurRadius), 0.002, 0.998)).rgb * 0.11;
+                acc += texture(uPhotoTex, clamp(uv - vec2(0.0, blurRadius), 0.002, 0.998)).rgb * 0.11;
+                float d = blurRadius * 0.707;
+                acc += texture(uPhotoTex, clamp(uv + vec2(d, d), 0.002, 0.998)).rgb * 0.08;
+                acc += texture(uPhotoTex, clamp(uv + vec2(-d, d), 0.002, 0.998)).rgb * 0.08;
+                acc += texture(uPhotoTex, clamp(uv + vec2(d, -d), 0.002, 0.998)).rgb * 0.08;
+                acc += texture(uPhotoTex, clamp(uv + vec2(-d, -d), 0.002, 0.998)).rgb * 0.08;
+                return acc;
             }
-            vec3 acc = texture(uPhotoTex, uv).rgb * 0.24;
-            acc += texture(uPhotoTex, clamp(uv + vec2(blurRadius, 0.0), 0.002, 0.998)).rgb * 0.11;
-            acc += texture(uPhotoTex, clamp(uv - vec2(blurRadius, 0.0), 0.002, 0.998)).rgb * 0.11;
-            acc += texture(uPhotoTex, clamp(uv + vec2(0.0, blurRadius), 0.002, 0.998)).rgb * 0.11;
-            acc += texture(uPhotoTex, clamp(uv - vec2(0.0, blurRadius), 0.002, 0.998)).rgb * 0.11;
-            float d = blurRadius * 0.707;
-            acc += texture(uPhotoTex, clamp(uv + vec2(d, d), 0.002, 0.998)).rgb * 0.08;
-            acc += texture(uPhotoTex, clamp(uv + vec2(-d, d), 0.002, 0.998)).rgb * 0.08;
-            acc += texture(uPhotoTex, clamp(uv + vec2(d, -d), 0.002, 0.998)).rgb * 0.08;
-            acc += texture(uPhotoTex, clamp(uv + vec2(-d, -d), 0.002, 0.998)).rgb * 0.08;
-            return acc;
         }
 
         void main() {
-            float overscan = 1.09 + uDisplacementStrength * 0.06;
+            float overscan = 1.08 + uDisplacementStrength * 0.04;
             vec2 baseUv = centerCropUv(vUv, overscan);
+            // Align Y shift with Bitmap top-left UV orientation
+            vec2 uvParallax = vec2(uParallax.x, -uParallax.y);
+            vec2 uvSubjectParallax = vec2(uSubjectParallax.x, -uSubjectParallax.y);
 
             if (uPass == 0) {
                 float depthVal = (uHasDepth == 1) ? texture(uDepthTex, clamp(baseUv, 0.002, 0.998)).r : 0.35;
-                vec2 disp = uParallax * (depthVal - 0.5) * 0.065 * uDisplacementStrength;
-                vec2 shiftedUv = clamp(baseUv + disp + uParallax * 0.025, 0.002, 0.998);
-                // Keep foreground blur lower than distant background blur
-                float blurAmount = uBackgroundBlur * 0.014 * (1.0 - depthVal * 0.55);
-                vec3 rgb = sampleBlurredPhoto(shiftedUv, blurAmount);
+                // Gentle depth displacement on background so faces & edges never shear
+                vec2 disp = (uUseInpaintedBg == 1)
+                    ? vec2(0.0)
+                    : uvParallax * (depthVal - 0.5) * 0.022 * uDisplacementStrength;
+                vec2 shiftedUv = clamp(baseUv + disp + uvParallax * 0.016, 0.002, 0.998);
+                float blurAmount = uBackgroundBlur * 0.014 * (uUseInpaintedBg == 1 ? 1.0 : (1.0 - depthVal * 0.55));
+                vec3 rgb = sampleBlurredBg(shiftedUv, blurAmount);
                 float exposure = mix(0.86, 1.06, uDayNight) * (1.0 - uDimming);
                 fragColor = vec4(rgb * exposure, 1.0);
             } else {
                 if (uHasMask == 0) discard;
-                vec2 fgUv = clamp(baseUv + uSubjectParallax * 0.055, 0.002, 0.998);
+                // Rigid foreground plane moves smoothly ahead of background + clock with zero double-exposure
+                vec2 fgUv = clamp(baseUv + uvSubjectParallax * 0.024, 0.002, 0.998);
                 float rawMask = texture(uMaskTex, fgUv).r;
-                float feather = max(0.015, uMaskFeather * 0.25);
+                float feather = max(0.015, uMaskFeather * 0.22);
                 float alpha = smoothstep(uMaskThreshold - feather, uMaskThreshold + feather, rawMask);
                 if (alpha < 0.01) discard;
                 vec3 rgb = texture(uPhotoTex, fgUv).rgb;

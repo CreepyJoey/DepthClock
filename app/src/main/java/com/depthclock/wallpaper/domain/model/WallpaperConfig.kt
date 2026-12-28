@@ -42,6 +42,7 @@ data class SceneConfig(
     val secondaryColor: Long = 0xFF1E3A8AL,
     val accentColor: Long = 0xFF38BDF8L,
     val photoAssetName: String? = null,
+    val backgroundAssetName: String? = null,
     val maskAssetName: String? = null,
     val depthMapAssetName: String? = null,
     val animationSpeed: Float = 0.65f,

@@ -25,6 +25,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.DepthClock">
 
+        <!-- Trigger Google Play Services to pre-install ML Kit Subject Segmentation -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="subject_segment" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

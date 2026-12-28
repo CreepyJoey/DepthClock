@@ -89,6 +89,11 @@ class GalleryViewModel(private val container: AppContainer) : ViewModel() {
                     val depthResult = container.depthEstimator.estimate(bitmap)
                     val maskName = container.assetStorage.saveBitmap(presetId, "mask.png", depthResult.foregroundMask)
                     val depthName = container.assetStorage.saveBitmap(presetId, "depth.png", depthResult.depthMap)
+                    val bgName = depthResult.inpaintedBackground?.let { bgBmp ->
+                        container.assetStorage.saveBitmap(presetId, "bg_inpainted.png", bgBmp).also {
+                            bgBmp.recycle()
+                        }
+                    }
                     val palette = PaletteExtractor.extract(bitmap)
 
                     depthResult.foregroundMask.recycle()
@@ -106,12 +111,13 @@ class GalleryViewModel(private val container: AppContainer) : ViewModel() {
                             secondaryColor = palette.secondaryBackground,
                             accentColor = palette.accent,
                             photoAssetName = photoName,
+                            backgroundAssetName = bgName,
                             maskAssetName = maskName,
                             depthMapAssetName = depthName
                         ),
                         depth = base.depth.copy(
-                            clockZLayer = ClockZLayer.BEHIND_SUBJECT,
-                            enableSubjectCutout = true
+                            clockZLayer = if (depthResult.hasValidSubject) ClockZLayer.BEHIND_SUBJECT else ClockZLayer.IN_FRONT,
+                            enableSubjectCutout = depthResult.hasValidSubject
                         ),
                         style = base.style.copy(
                             primaryColor = palette.clockPrimary,
